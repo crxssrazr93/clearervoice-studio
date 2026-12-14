@@ -15,6 +15,12 @@ and pass reverberant speech through unchanged.
 The model was trained on mono, single voice dry speech. It treats any difference
 between the channels as reverb, so the input is always folded to mono and fed as
 dual mono. Feeding it real stereo wipes out most of the signal.
+
+On CUDA the model runs under fp16 autocast: 77.7 dB SNR against fp32 (inaudible) and
+about twice as fast (8.6x real time instead of 4.4x on an RTX 3060). Set
+CV_DEREVERB_FP16=0 for fp32. Batching several 8 s chunks per call gave no further gain.
+Keep the 50% overlap (NUM_OVERLAP 2): 33% and 25% overlap were faster but audibly
+changed the sound (25 to 27 dB SNR against 50%).
 """
 import hashlib
 import os
@@ -74,7 +80,7 @@ def ensure_checkpoint(path=DEFAULT_CKPT, log=print):
 
 
 class Dereverb:
-    def __init__(self, ckpt=None, device=None, log=print):
+    def __init__(self, ckpt=None, device=None, log=print, fp16=None):
         import torch
         from vendor.msst import MelBandRoformer
 
@@ -88,7 +94,11 @@ class Dereverb:
             state = state["state_dict"]
         model.load_state_dict(state, strict=True)
         self.model = model.to(self.device).eval()
-        log(f"de-reverb model loaded in {time.time() - t0:.1f}s on {self.device}")
+        if fp16 is None:
+            fp16 = os.environ.get("CV_DEREVERB_FP16", "1") != "0"
+        self.fp16 = bool(fp16) and str(self.device).startswith("cuda")
+        log(f"de-reverb model loaded in {time.time() - t0:.1f}s on {self.device}"
+            + (" (fp16)" if self.fp16 else ""))
 
     def __call__(self, audio, sr):
         """Return the de-reverberated mono signal at `sr`, same length as `audio`.
@@ -128,7 +138,7 @@ class Dereverb:
         out = torch.zeros_like(mix)
         weight = torch.zeros(n)
 
-        with torch.inference_mode():
+        with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16, enabled=self.fp16):
             i = 0
             while i < n:
                 part = mix[:, i:i + CHUNK]

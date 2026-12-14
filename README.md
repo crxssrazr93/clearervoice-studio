@@ -29,7 +29,8 @@ original upload.
 * **Result on three real talking head recordings:** the echo tail 50 to 150 ms after each word went from
   about -8.5 dB to about -19 dB (relative to the speech before it), versus about -10.5 dB with
   enhancement alone. Speech level is unchanged after loudness matching.
-* **Speed on an RTX 3060:** about 0.33 s of processing per second of audio, plus 4 s to load the model.
+* **Speed on an RTX 3060:** about 0.12 s of processing per second of audio in fp16 (the default on
+  CUDA), 0.23 s in fp32, plus 4 s to load the model.
 
 Things to know:
 
@@ -41,6 +42,27 @@ Things to know:
   through unchanged.
 * The extra packages are in `requirements-dereverb.txt`. Install them with `--no-deps`, otherwise uv
   pulls a second copy of torch.
+
+## Speed settings
+
+Two changes make the echo removal and the MossFormer2_SE_48K pass about twice as fast with the same
+sound. On a 60 s talking head clip the full chain (echo removal, noise removal, loudness match) came
+out at 59 dB SNR against the stock settings, closer than two stock runs are to each other (the
+MossFormer features use random dither, about 44 dB run to run).
+
+* **fp16 echo removal.** `dereverb.py` runs the RoFormer under fp16 autocast on CUDA: 8.6x real
+  time instead of 4.4x, 77.7 dB SNR against fp32. `CV_DEREVERB_FP16=0` switches back to fp32.
+* **Batched MossFormer2_SE_48K.** `fast_mossformer.py` sends 16 of the 4 s decode windows to the
+  model per call instead of one (the stock loop is launch bound): about 41x real time instead of
+  14x. `CV_MOSS_BATCH` sets the batch size, and `CV_MOSS_BATCH=1` keeps the stock decoder. Audio up
+  to 20 s is decoded in one pass either way.
+
+What did not help: batching the echo removal chunks (no gain over fp16 alone), fp16 for MossFormer
+(NaN output), bf16 for MossFormer (no gain), and less overlap between echo removal chunks (33% and
+25% were faster but audibly changed the sound).
+
+`tests/test_fast.py` checks both on the CPU with stand-in models:
+`.venv/bin/python -m unittest tests.test_fast`.
 
 ## Architecture
 
@@ -86,7 +108,8 @@ old code until it idles out (`CV_IDLE_TIMEOUT`, 30 s by default).
 ### Layout
 
 ```
-streamlit_app.py  worker.py  cleanup.sh  dereverb.py  vendor/
+streamlit_app.py  worker.py  cleanup.sh  dereverb.py  fast_mossformer.py  vendor/
+tests/            CPU checks for the speed settings
 .venv/            Python venv
 checkpoints/      model weights (downloaded on first use)
 temp/             uploads, and *_output/ folders with the results
@@ -97,3 +120,19 @@ jobs/             pending/ and done/ job queue
 
 Apache License 2.0 (see `LICENSE`). Third-party code and models, including the GPL-3.0 licensed
 de-reverb weights that are downloaded at runtime, are listed in `NOTICE`.
+
+## HTTP API for other programs
+
+`enhance_api.py` cleans speech for programs that cannot use the web UI (Texzel uses it).
+
+    POST /v1/enhance?model=MossFormer2_SE_48K&dereverb=1   body: audio in any format ffmpeg reads
+    GET  /health
+
+The reply is Ogg Opus (48 kHz mono, 20 ms frames) of the same length as the input. Run it under llama-swap so it starts on the first request and stops when idle, which frees the GPU:
+
+    "clearervoice":
+      cmd: /path/to/clearervoice/.venv/bin/python /path/to/clearervoice/enhance_api.py --port ${PORT}
+      checkEndpoint: /health
+      ttl: 120
+
+On an RTX 3060 the first request takes about 50 s (models load) and later ones about 2 s for a short clip, using about 2.4 GB of VRAM.

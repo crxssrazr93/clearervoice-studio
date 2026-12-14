@@ -55,6 +55,9 @@ def get_model(task, model_name):
     key = (task, model_name)
     if key not in _models:
         from clearvoice import ClearVoice
+        if model_name == "MossFormer2_SE_48K":
+            import fast_mossformer
+            log(f"MossFormer2 batch {fast_mossformer.install()}")
         t0 = time.time()
         log(f"loading {model_name} for {task} ...")
         _models[key] = ClearVoice(task=task, model_names=[model_name])

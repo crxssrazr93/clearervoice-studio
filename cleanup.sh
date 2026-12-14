@@ -6,7 +6,7 @@
 #          and are never removed automatically.
 set -uo pipefail
 
-APP="$HOME/clearervoice"
+APP="$(cd "$(dirname "$0")" && pwd)"
 DAYS="${CV_RETAIN_DAYS:-7}"
 [ -d "$APP" ] || exit 0
 
